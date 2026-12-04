@@ -347,6 +347,8 @@ body.hide-numbers .pit .num { display: none; }
 .win .duo { display: flex; justify-content: center; gap: 12px; }
 .win .duo .big-avatar { width: 130px; height: 143px; }
 
+.credit { text-align: center; padding: 14px 12px 20px; font-size: 13px; opacity: .8; letter-spacing: .03em; }
+.credit strong { color: var(--gold); }
 .rotate-hint { display: none; position: fixed; inset: 0; z-index: 200; align-items: center; justify-content: center; text-align: center; padding: 30px; background: rgba(15, 8, 4, .94); font: 700 20px var(--display); color: var(--gold); }
 .rotate-hint.dismissed { display: none !important; }
 .rotate-hint button { margin-top: 16px; }

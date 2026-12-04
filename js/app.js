@@ -330,11 +330,9 @@
     } catch (e) { if (e !== ABORT) { console.error(e); G.busy = false; } }
   }
 
-  /** what the board looked like after sowing, before any capture or end-of-game sweep */
-  function boardBeforeCapture(res) {
-    var pits = (res.sweep ? res.sweep.pits : res.state.pits).slice();
-    res.captures.forEach(function (c) { pits[c.pit] += c.count; });
-    return pits;
+  /** what the board shows when the move is finished (captured pits are already empty), before any end-of-game sweep */
+  function finalBoard(res) {
+    return (res.sweep ? res.sweep.pits : res.state.pits).slice();
   }
 
   /** Development check: after the animation, the board on screen must match the engine. */
@@ -355,9 +353,11 @@
     var seeds = function (n) { return n + (n === 1 ? ' seed' : ' seeds'); };
     if (res.rules === 'relay') {
       var pre = res.capped ? 'The relay ran ' + res.segments.length + ' rounds, so it stops here. ' : '';
-      if (total > 0) return pre + name + ' captures ' + seeds(total) + ' from the opposite pit!';
-      if (E.ownerOf(res.last) !== p) return pre + 'The relay ended on ' + pname(1 - p) + '\'s side: no capture.';
-      return pre + 'The relay ended on ' + name + '\'s side, but the opposite pit is empty.';
+      if (total > 0) {
+        var np = res.captures.length;
+        return pre + name + ' collects ' + seeds(total) + (np > 1 ? ' from ' + np + ' pits that reached four!' : ' from a pit that reached four!');
+      }
+      return pre + 'The relay stopped in an empty pit. No pit reached four seeds.';
     }
     if (total > 0) return name + ' captures ' + seeds(total) + '!';
     if (res.grandSlam) return 'Grand slam! That would take every seed, so nothing is captured.';
@@ -366,11 +366,26 @@
 
   var RELAY_ANIM_ROUNDS = 40;   // longer relays are animated this far, then jump to the end
 
+  /** a pit reached four seeds: it glows, then its seeds fly into the tray of the player who is moving */
+  async function collectPit(p, c, m, tok) {
+    say(pname(p) + ' made four and collects them!');
+    if (G.mood[p] !== 'happy') { setMood(p, 'happy', 2600); setMood(1 - p, 'sad', 2600); }
+    els.pit[c.pit].classList.add('glow'); Sfx.capture();
+    await sleep(480 * m); guard(tok);
+    var n = els.box[c.pit].seeds.length;
+    setPit(c.pit, 0);
+    var fl = [];
+    for (var q = 0; q < n; q++) fl.push(toTray(c.pit, p, 430 * m, q * 60 * m, tok));
+    await Promise.all(fl); guard(tok);
+    els.pit[c.pit].classList.remove('glow');
+  }
+
   /** sow one segment: scoop `seg.from`, then drop a seed in each pit of `seg.path` */
   async function sowSegment(p, seg, m, tok) {
     setPit(seg.from, 0); setHeld(p, seg.seeds); Sfx.pick();
     await sleep(120 * m); guard(tok);
-    var flights = [], held = seg.seeds;
+    var flights = [], held = seg.seeds, fours = {};
+    (seg.collects || []).forEach(function (c) { fours[c.at] = c; });   // which drops make a pit reach four
     for (var s = 0; s < seg.path.length; s++) {
       var idx = seg.path[s];
       await moveHand(p, pitCenter(idx), 175 * m); guard(tok);
@@ -379,6 +394,10 @@
       flights.push(flySeed(handPos(p), { x: c.x + slot.x, y: c.y + slot.y }, 210 * m).then((function (idx) {
         return function (ok) { if (!ok || tok !== G.token) return; setPit(idx, els.box[idx].seeds.length + 1); Sfx.click(); };
       })(idx)));
+      if (fours[s]) {   // this seed made the pit reach four: let it land, then collect before sowing on
+        await Promise.all(flights); guard(tok); flights = [];
+        await collectPit(p, fours[s], m, tok);
+      }
     }
     await Promise.all(flights); guard(tok);   // every seed has landed before the next scoop
   }
@@ -401,8 +420,8 @@
       }
       if (g === RELAY_ANIM_ROUNDS) {
         say('The relay goes on for ' + segs.length + ' rounds…');
-        var pre = boardBeforeCapture(res);
-        for (var i = 0; i < 12; i++) setPit(i, pre[i]);
+        var fin = finalBoard(res);
+        for (var i = 0; i < 12; i++) setPit(i, fin[i]);
         await moveHand(p, pitCenter(res.last), 300 * m); guard(tok);
         Sfx.click(); await sleep(500 * m); guard(tok);
         break;
@@ -412,9 +431,10 @@
     setHeld(p, 0);
     await sleep(140 * m); guard(tok);
 
-    // captures
+    // captures (Abapa captures after the sowing; relay pits were already collected while sowing)
     var note = moveNote(res);
-    if (total > 0) {
+    if (res.rules === 'relay' && total > 0 && G.mood[p] !== 'happy') { setMood(p, 'happy', 2200); setMood(opp, 'sad', 2200); }
+    if (res.rules !== 'relay' && total > 0) {
       say(note);
       setMood(p, 'happy', 2200); setMood(opp, 'sad', 2200);
       for (var k = 0; k < res.captures.length; k++) {
@@ -460,20 +480,19 @@
     if (total > 0) { Sfx.capture(); setMood(p, 'happy', 1800); setMood(1 - p, 'sad', 1800); }
     if (note) say(note);
     G.note = note;
-    var pre = boardBeforeCapture(res);   // the board as the animation would have left it
-    res.captures.forEach(function (c) { pre[c.pit] = 0; });
-    for (var i = 0; i < 12; i++) setPit(i, pre[i]);
+    var fin = finalBoard(res);   // the board as the animation would have left it
+    for (var i = 0; i < 12; i++) setPit(i, fin[i]);
     await sleep(160); guard(tok);
   }
 
   /* ---- end of game ---- */
   var END_TEXT = {
-    score: function (w) { return pname(w) + ' has captured 25 seeds or more!'; },
+    score: function (w) { return pname(w) + ' has ' + (G.rules === 'relay' ? 'collected' : 'captured') + ' 25 seeds or more!'; },
     blocked: function () {
       if (G.rules === 'relay') { var t = G.state.turn; return pname(t) + ' has no seeds to play, so ' + pname(1 - t) + ' keeps the seeds on their side.'; }
       return 'No move is possible, so each player keeps the seeds on their own side.';
     },
-    quiet: function () { return 'No captures for ' + E.QUIET_LIMIT + ' moves, so each player keeps the seeds on their own side.'; },
+    quiet: function () { return (G.rules === 'relay' ? 'Nothing collected for ' : 'No captures for ') + E.QUIET_LIMIT + ' moves, so each player keeps the seeds on their own side.'; },
     repetition: function () { return 'The position keeps repeating, so each player keeps the seeds on their own side.'; }
   };
 
@@ -574,7 +593,8 @@
     if (!humanTurn() || G.busy || G.over) return;
     var h = AI.hint(G.state); if (!h) return;
     markHint(h.move, 6000); Sfx.hint();
-    var extra = h.captured > 0 ? ' It captures ' + h.captured + ' seeds!' : ' It looks strongest a few moves ahead.';
+    var verb = G.rules === 'relay' ? 'collects' : 'captures';
+    var extra = h.captured > 0 ? ' It ' + verb + ' ' + h.captured + ' seeds!' : ' It looks strongest a few moves ahead.';
     say('Hint: try the glowing pit with ' + h.seeds + (h.seeds === 1 ? ' seed.' : ' seeds.') + extra);
   }
 
@@ -629,13 +649,15 @@
       'On a long lap you drop seeds into the pit you lifted from too.</li>' +
       '<li><b>Keep going:</b> if your last seed lands in a pit that already had seeds, lift <b>all</b> of that pit and keep sowing from the next pit.</li>' +
       '<li>When your last seed falls into an <b>empty</b> pit, the relay stops and the turn passes.</li></ol>' +
-      '<h3>Capturing</h3>' +
-      '<p>If the relay stops in a pit on <b>your own side</b>, you capture <b>every seed in the pit directly opposite</b>. ' +
-      'If it stops on your opponent\'s side, or the opposite pit is empty, you capture nothing.</p>' +
+      '<h3>Collecting seeds</h3>' +
+      '<p>While you sow, every pit that reaches <b>exactly four seeds</b> is yours: you collect all four into your tray. ' +
+      'It does not matter whose side the pit is on. Your own side or your opponent\'s, you collect it because you are the one moving. ' +
+      'It counts even in the middle of a round, and then you keep sowing. If your <b>last seed</b> makes a pit four, you collect it and the move ends. ' +
+      'A pit that already holds four is left alone until a seed makes it reach four.</p>' +
       '<h3>End of the game</h3><ul>' +
-      '<li>The first player to capture <b>25 or more</b> seeds wins at once.</li>' +
+      '<li>The first player to collect <b>25 or more</b> seeds wins at once.</li>' +
       '<li>If the player to move has <b>no seeds</b>, the game ends and the other player keeps the seeds on their side.</li>' +
-      '<li>After ' + E.QUIET_LIMIT + ' moves with no capture, or if a position repeats 3 times, each player keeps the seeds on their own side.</li>' +
+      '<li>After ' + E.QUIET_LIMIT + ' moves with nothing collected, or if a position repeats 3 times, each player keeps the seeds on their own side.</li>' +
       '<li>Most seeds wins. Equal totals is a draw.</li></ul>' +
       '<p style="opacity:.75">There is no feeding rule and no grand-slam rule. A relay that never finds an empty pit stops after ' + E.RELAY_MAX_SEGMENTS + ' rounds.</p>',
     abapa:
@@ -785,23 +807,31 @@
   /* Each lesson position below was checked with engine.js (see tests/tests.js). */
   var TUTORIALS = {
     relay: [
-      { title: 'Welcome to Oware', text: 'Oware is a game of sowing seeds. You are South, so the bottom row is yours; your opponent owns the top row. Each pit starts with 4 seeds. This lesson teaches the traditional relay: you keep sowing until your last seed falls into an empty pit. The first player to capture 25 seeds wins.' },
+      { title: 'Welcome to Oware', text: 'Oware is a game of sowing seeds. You are South, so the bottom row is yours; your opponent owns the top row. Each pit starts with 4 seeds. This lesson teaches the traditional relay: you keep sowing until your last seed falls into an empty pit, and any pit that reaches four seeds is collected by the player moving. The first player to collect 25 seeds wins.' },
       { title: 'Lift and sow',
         text: 'Pick one of your pits, lift ALL its seeds and drop them one by one into the pits that follow, going counter-clockwise: left to right along your row, then right to left along the opponent\'s row. Tap the glowing pit to try.',
-        setup: { pits: [3, 3, 0, 3, 3, 0, 0, 0, 3, 3, 3, 3] }, expect: 4,
+        setup: { pits: [1, 3, 1, 3, 1, 3, 5, 1, 0, 4, 3, 2] }, expect: 5,
         after: 'Your last seed fell into an empty pit, so the move ended and the turn passes to your opponent.' },
       { title: 'Keep sowing: the relay',
         text: 'If your LAST seed lands in a pit that already has seeds, lift all of them and keep sowing from the next pit. The glowing pit has 3 seeds; its last seed lands in a pit that holds 2. Tap it and watch the hand keep going.',
-        setup: { pits: [3, 0, 3, 0, 3, 2, 2, 2, 0, 2, 2, 2] }, expect: 2,
-        after: 'The last seed made 3, so you lifted all 3 and sowed again. That round ended in an empty pit, so the relay stopped. It stopped on your opponent\'s side, so nothing is captured.' },
-      { title: 'Capturing the opposite pit',
-        text: 'When the relay stops in an empty pit on YOUR side, you capture every seed in the pit directly opposite. The glowing pit relays once and stops on your side, across from a pit with 5 seeds. Tap it!',
-        setup: { pits: [2, 0, 1, 0, 0, 3, 2, 5, 2, 2, 2, 2] }, expect: 0,
-        after: 'The relay stopped on your side, so you took all 5 seeds from the opposite pit. The seed that ended the relay stays where it is.' },
+        setup: { pits: [3, 2, 4, 2, 5, 2, 0, 1, 0, 4, 1, 2] }, expect: 0,
+        after: 'The last seed made 3, so you lifted all 3 and sowed again. That round ended in an empty pit, so the relay stopped.' },
+      { title: 'Four seeds: collect them!',
+        text: 'Whenever a seed you drop makes a pit hold exactly four, you collect all four. The glowing pit has 3 seeds, and the third one lands in a pit that holds 3. Tap it!',
+        setup: { pits: [3, 2, 4, 3, 5, 3, 1, 1, 2, 0, 2, 0] }, expect: 0,
+        after: 'That pit went from 3 to 4, so you collected the four seeds into your tray. The move ends there, because the pit is empty again.' },
+      { title: 'Either side counts',
+        text: 'It does not matter whose side the pit is on. You are the one sowing, so you collect any pit that reaches four, even on your opponent\'s row. Your last seed lands in the top-right pit, which holds 3. Tap the glowing pit!',
+        setup: { pits: [5, 1, 1, 3, 0, 0, 3, 5, 2, 2, 2, 0] }, expect: 3,
+        after: 'Your opponent\'s pit went from 3 to 4, so those four seeds are yours. When your opponent sows, they collect any pit that reaches four on either side too.' },
+      { title: 'Even in the middle of a round',
+        text: 'A pit that reaches four is collected at once, even if you still have seeds in your hand. Then you keep sowing. Watch the second pit you drop into. Tap the glowing pit!',
+        setup: { pits: [0, 3, 3, 4, 3, 1, 1, 0, 3, 1, 4, 3] }, expect: 2,
+        after: 'The second seed made a pit reach four, so you collected it, and then the hand kept sowing. The pit that already held four was left alone: only a seed that makes a pit reach four collects it.' },
       { title: 'A few more rules',
-        text: 'No capture if the relay stops on your opponent\'s side or the opposite pit is empty. On a long lap, seeds go into the pit you lifted from too. There is no feeding rule. If the player to move has no seeds, the game ends and the other player keeps the seeds on their side. After 150 moves with no capture, or a position repeating 3 times, each player keeps their own side. Most seeds wins.' },
+        text: 'The relay stops when your last seed falls into an empty pit. On a long lap, seeds go into the pit you lifted from too. There is no feeding rule. If the player to move has no seeds, the game ends and the other player keeps the seeds on their side. After 150 moves with nothing collected, or a position repeating 3 times, each player keeps their own side. Most seeds wins.' },
       { title: 'You are ready!',
-        text: 'In a real game, press Hint any time to see a strong move, and Undo to take a move back. Have fun, and may your last seed always find an empty pit on your side.', last: true }
+        text: 'In a real game, press Hint any time to see a strong move, and Undo to take a move back. Have fun, and may every pit you sow into reach four.', last: true }
     ],
     abapa: [
       { title: 'Welcome to Oware', text: 'Oware (called Abapa in Ghana) is a game of sowing seeds. You are South, so the bottom row is yours; your opponent owns the top row. Each pit starts with 4 seeds, and the first player to capture 25 seeds wins.' },
@@ -884,7 +914,7 @@
     b = $('#btnSkip'); b.textContent = 'Animations: ' + (Settings.skip ? 'Off' : 'On'); b.setAttribute('aria-pressed', !Settings.skip);
     Array.prototype.forEach.call($('#rulesSeg').children, function (x) { x.setAttribute('aria-pressed', x.dataset.rules === Settings.rules ? 'true' : 'false'); });
     $('#rulesNote').textContent = Settings.rules === 'relay'
-      ? 'Keep sowing until your last seed falls into an empty pit. Stop on your side to capture the opposite pit.'
+      ? 'Keep sowing until your last seed falls into an empty pit. Any pit that reaches four seeds is collected by the player moving.'
       : 'One round of sowing. Capture pits on the other side that you make into 2 or 3.';
     Store.saveSettings(Settings);
   }
