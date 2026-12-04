@@ -118,6 +118,11 @@ button { font-family: inherit; }
 }
 .segmented button:last-child { border-right: 0; }
 .segmented button[aria-pressed="true"] { background: linear-gradient(180deg, #f1c64d, #bd861c); color: #2a1706; }
+.options-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 22px; margin: 0 auto 8px; }
+.options-row .segmented { margin: 0; }
+.option { display: flex; align-items: center; gap: 8px; }
+.opt-label { font: 700 12px var(--body); text-transform: uppercase; letter-spacing: .08em; opacity: .75; }
+.rules-note { text-align: center; font-size: 13px; opacity: .75; margin: 0 0 14px; }
 .pickers { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .picker {
   background: var(--panel); border: 1px solid rgba(232, 181, 58, .25); border-radius: 18px; padding: 14px;
@@ -165,7 +170,11 @@ button { font-family: inherit; }
 .turnbox { text-align: center; background: var(--panel); border-radius: 14px; padding: 8px 10px; display: flex; flex-direction: column; justify-content: center; gap: 2px; min-width: 0; }
 #turnText { font: 700 17px var(--display); color: var(--gold); }
 #msg { font-size: 13px; min-height: 2.7em; opacity: .92; line-height: 1.35; display: flex; align-items: center; justify-content: center; }
-.toolbar { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-bottom: 8px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: center; margin-bottom: 8px; }
+.rules-tag {
+  font: 700 12px var(--body); color: var(--gold); padding: 5px 10px; border-radius: 999px;
+  border: 1px solid rgba(232, 181, 58, .45); background: var(--panel); white-space: nowrap;
+}
 
 /* tutorial card */
 .tutorial {
@@ -365,6 +374,9 @@ body.hide-numbers .pit .num { display: none; }
   #turnText { font-size: 13px; } #msg { font-size: 11px; min-height: 2.2em; }
   .toolbar { gap: 4px; margin-bottom: 4px; }
   .toolbar .btn { padding: 4px 8px; font-size: 11px; }
+  .rules-tag { padding: 3px 8px; font-size: 10px; }
+  .options-row { gap: 6px 14px; margin-bottom: 4px; } .segmented button { padding: 6px 12px; font-size: 12px; }
+  .rules-note { font-size: 11px; margin-bottom: 6px; }
   .tutorial { padding: 6px 10px; margin-bottom: 4px; }
   .tutorial p { font-size: 12px; } .tutorial h3 { font-size: 13px; }
   .screen { padding-bottom: 8px; }

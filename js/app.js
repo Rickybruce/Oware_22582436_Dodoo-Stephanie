@@ -34,7 +34,9 @@
   var ABORT = { aborted: true };   // thrown to stop an animation when the game is restarted
 
   var reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  var Settings = Store.loadSettings({ sound: true, speed: 'normal', numbers: true, theme: 'classic', skip: reduced });
+  var Settings = Store.loadSettings({ sound: true, speed: 'normal', numbers: true, theme: 'classic', skip: reduced, rules: E.DEFAULT_RULES });
+  if (E.RULES.indexOf(Settings.rules) === -1) Settings.rules = E.DEFAULT_RULES;
+  var RULE_NAMES = { relay: 'Traditional relay', abapa: 'Abapa' };
   var SPEED = { slow: 1.7, normal: 1, fast: 0.5 };
   var THEMES = ['classic', 'ebony'];
 
@@ -90,7 +92,7 @@
   /* ===================== 3. STAGE ===================== */
   var els = { stage: null, pit: [], box: [], num: [], tray: [], trayBox: [], trayNum: [], avatar: [], plate: [], fly: null, arms: null };
   var G = {
-    mode: 'pvp', level: 'normal', config: null,
+    mode: 'pvp', level: 'normal', rules: E.DEFAULT_RULES, config: null, note: '', mismatches: 0,
     players: [{ ch: 'kwame', name: 'Kwame' }, { ch: 'efua', name: 'Efua' }],
     state: null, undo: [], busy: false, thinking: false, over: false, token: 0,
     display: [], tray: [0, 0], mood: ['idle', 'idle'], moodTimer: [0, 0], hintPit: null, hintTimer: 0
@@ -296,7 +298,10 @@
     if (G.mode === 'tutorial' && Tutorial.expect !== null && i !== Tutorial.expect) { reject(i, 'Tap the glowing pit to continue the lesson.'); return; }
     if (E.ownerOf(i) !== st.turn) { reject(i, 'That pit belongs to ' + pname(E.ownerOf(i)) + '. Choose a pit on your own row.'); return; }
     if (st.pits[i] === 0) { reject(i, 'That pit is empty. Choose a pit with seeds.'); return; }
-    if (E.legalMoves(st).indexOf(i) === -1) { reject(i, 'Your opponent has no seeds, so you must make a move that gives them some.'); return; }
+    if (E.legalMoves(st).indexOf(i) === -1) {
+      reject(i, st.rules === 'abapa' ? 'Your opponent has no seeds, so you must make a move that gives them some.' : 'You cannot play that pit.');
+      return;
+    }
     doMove(i);
   }
 
@@ -310,6 +315,7 @@
     updateHud();
     try {
       await playMove(res, tok);
+      checkDisplay(res);
       G.state = res.state;
       if (res.sweep) {   // show the board as it was just before the final sweep
         for (var i = 0; i < 12; i++) setPit(i, res.sweep.pits[i]);
@@ -324,22 +330,49 @@
     } catch (e) { if (e !== ABORT) { console.error(e); G.busy = false; } }
   }
 
-  /** the full animation for one move */
-  async function playMove(res, tok) {
-    var p = res.player, opp = 1 - p, name = pname(p);
-    var total = res.captures.reduce(function (a, c) { return a + c.count; }, 0);
-    if (Settings.skip) { await instantMove(res, tok); return; }
-    var m = SPEED[Settings.speed] || 1;
+  /** what the board looked like after sowing, before any capture or end-of-game sweep */
+  function boardBeforeCapture(res) {
+    var pits = (res.sweep ? res.sweep.pits : res.state.pits).slice();
+    res.captures.forEach(function (c) { pits[c.pit] += c.count; });
+    return pits;
+  }
 
-    Arms[p].g.style.opacity = 1;
-    await moveHand(p, pitCenter(res.from), 240 * m); guard(tok);
-    // scoop up the seeds
-    setPit(res.from, 0); setHeld(p, res.seeds); Sfx.pick();
+  /** Development check: after the animation, the board on screen must match the engine. */
+  function checkDisplay(res) {
+    var want = res.sweep ? res.sweep.pits : res.state.pits;
+    for (var i = 0; i < 12; i++) {
+      if (G.display[i] !== want[i]) {
+        G.mismatches++;
+        console.warn('[oware] board on screen does not match the engine', G.display.slice(), want.slice());
+        return;
+      }
+    }
+  }
+
+  /** the message shown after a move: what was captured, or why nothing was */
+  function moveNote(res) {
+    var p = res.player, name = pname(p), total = res.captures.reduce(function (a, c) { return a + c.count; }, 0);
+    var seeds = function (n) { return n + (n === 1 ? ' seed' : ' seeds'); };
+    if (res.rules === 'relay') {
+      var pre = res.capped ? 'The relay ran ' + res.segments.length + ' rounds, so it stops here. ' : '';
+      if (total > 0) return pre + name + ' captures ' + seeds(total) + ' from the opposite pit!';
+      if (E.ownerOf(res.last) !== p) return pre + 'The relay ended on ' + pname(1 - p) + '\'s side: no capture.';
+      return pre + 'The relay ended on ' + name + '\'s side, but the opposite pit is empty.';
+    }
+    if (total > 0) return name + ' captures ' + seeds(total) + '!';
+    if (res.grandSlam) return 'Grand slam! That would take every seed, so nothing is captured.';
+    return '';
+  }
+
+  var RELAY_ANIM_ROUNDS = 40;   // longer relays are animated this far, then jump to the end
+
+  /** sow one segment: scoop `seg.from`, then drop a seed in each pit of `seg.path` */
+  async function sowSegment(p, seg, m, tok) {
+    setPit(seg.from, 0); setHeld(p, seg.seeds); Sfx.pick();
     await sleep(120 * m); guard(tok);
-
-    var flights = [], held = res.seeds;
-    for (var s = 0; s < res.path.length; s++) {
-      var idx = res.path[s];
+    var flights = [], held = seg.seeds;
+    for (var s = 0; s < seg.path.length; s++) {
+      var idx = seg.path[s];
       await moveHand(p, pitCenter(idx), 175 * m); guard(tok);
       held--; setHeld(p, held);
       var slot = els.box[idx].nextSlot(), c = pitCenter(idx);
@@ -347,12 +380,42 @@
         return function (ok) { if (!ok || tok !== G.token) return; setPit(idx, els.box[idx].seeds.length + 1); Sfx.click(); };
       })(idx)));
     }
-    await Promise.all(flights); guard(tok);
+    await Promise.all(flights); guard(tok);   // every seed has landed before the next scoop
+  }
+
+  /** the full animation for one move */
+  async function playMove(res, tok) {
+    var p = res.player, opp = 1 - p, name = pname(p);
+    var total = res.captures.reduce(function (a, c) { return a + c.count; }, 0);
+    if (Settings.skip) { await instantMove(res, tok); return; }
+    var m = SPEED[Settings.speed] || 1, segs = res.segments;
+
+    Arms[p].g.style.opacity = 1;
+    await moveHand(p, pitCenter(res.from), 240 * m); guard(tok);
+    for (var g = 0; g < segs.length; g++) {
+      var mm = m * Math.max(0.35, 1 - g * 0.07);   // long relays speed up a little each round
+      if (g > 0) {
+        // the hand is already over the last pit: pause, then scoop it again
+        say(name + ' keeps sowing… (round ' + (g + 1) + ')');
+        await sleep(280 * mm); guard(tok);
+      }
+      if (g === RELAY_ANIM_ROUNDS) {
+        say('The relay goes on for ' + segs.length + ' rounds…');
+        var pre = boardBeforeCapture(res);
+        for (var i = 0; i < 12; i++) setPit(i, pre[i]);
+        await moveHand(p, pitCenter(res.last), 300 * m); guard(tok);
+        Sfx.click(); await sleep(500 * m); guard(tok);
+        break;
+      }
+      await sowSegment(p, segs[g], mm, tok);
+    }
+    setHeld(p, 0);
     await sleep(140 * m); guard(tok);
 
     // captures
+    var note = moveNote(res);
     if (total > 0) {
-      say(name + ' captures ' + total + (total === 1 ? ' seed!' : ' seeds!'));
+      say(note);
       setMood(p, 'happy', 2200); setMood(opp, 'sad', 2200);
       for (var k = 0; k < res.captures.length; k++) {
         var cap = res.captures[k];
@@ -365,9 +428,10 @@
         await Promise.all(fl); guard(tok);
         els.pit[cap.pit].classList.remove('glow');
       }
-    } else if (res.grandSlam) {
-      say('Grand slam! That would take every seed, so nothing is captured.');
+    } else if (note) {
+      say(note);
     }
+    G.note = note;
     // hand goes back to rest
     await moveHand(p, { x: CENTER_X, y: SHOULDER_Y[p] }, 280 * m); guard(tok);
     Arms[p].g.style.opacity = 0;
@@ -391,18 +455,25 @@
   /** skip-animation version: just update and play a sound */
   async function instantMove(res, tok) {
     var total = res.captures.reduce(function (a, c) { return a + c.count; }, 0), p = res.player;
+    var note = moveNote(res);
     Sfx.click();
-    if (total > 0) {
-      Sfx.capture(); say(pname(p) + ' captures ' + total + (total === 1 ? ' seed!' : ' seeds!'));
-      setMood(p, 'happy', 1800); setMood(1 - p, 'sad', 1800);
-    } else if (res.grandSlam) say('Grand slam! That would take every seed, so nothing is captured.');
+    if (total > 0) { Sfx.capture(); setMood(p, 'happy', 1800); setMood(1 - p, 'sad', 1800); }
+    if (note) say(note);
+    G.note = note;
+    var pre = boardBeforeCapture(res);   // the board as the animation would have left it
+    res.captures.forEach(function (c) { pre[c.pit] = 0; });
+    for (var i = 0; i < 12; i++) setPit(i, pre[i]);
     await sleep(160); guard(tok);
   }
 
   /* ---- end of game ---- */
   var END_TEXT = {
-    score: function (w) { return pname(w) + ' has captured 25 seeds!'; },
-    blocked: function () { return 'No move is possible, so each player keeps the seeds on their own side.'; },
+    score: function (w) { return pname(w) + ' has captured 25 seeds or more!'; },
+    blocked: function () {
+      if (G.rules === 'relay') { var t = G.state.turn; return pname(t) + ' has no seeds to play, so ' + pname(1 - t) + ' keeps the seeds on their side.'; }
+      return 'No move is possible, so each player keeps the seeds on their own side.';
+    },
+    quiet: function () { return 'No captures for ' + E.QUIET_LIMIT + ' moves, so each player keeps the seeds on their own side.'; },
     repetition: function () { return 'The position keeps repeating, so each player keeps the seeds on their own side.'; }
   };
 
@@ -432,7 +503,7 @@
     if (G.mode !== 'tutorial') {
       Store.recordMatch({
         p0: { ch: G.players[0].ch, name: G.players[0].name }, p1: { ch: G.players[1].ch, name: G.players[1].name },
-        s0: st.scores[0], s1: st.scores[1], winner: w, mode: G.mode
+        s0: st.scores[0], s1: st.scores[1], winner: w, mode: G.mode, rules: G.rules
       });
     }
     await sleep(1300); guard(tok);
@@ -469,7 +540,8 @@
 
   function showTurnPrompt() {
     if (!G.state || G.over || G.mode === 'tutorial') return;
-    say('Choose a pit on the ' + (G.state.turn === 0 ? 'bottom' : 'top') + ' row.');
+    var note = G.note; G.note = '';
+    say((note ? note + ' ' : '') + 'Choose a pit on the ' + (G.state.turn === 0 ? 'bottom' : 'top') + ' row.');
   }
 
   /* ---- computer opponent ---- */
@@ -477,7 +549,8 @@
     if (G.mode !== 'cpu' || G.over || G.busy || G.state.turn !== 1) { showTurnPrompt(); return; }
     var tok = G.token;
     G.thinking = true; updateHud(); setMood(1, 'think');
-    say(pname(1) + ' is choosing a pit…');
+    var note = G.note; G.note = '';
+    say((note ? note + ' ' : '') + pname(1) + ' is choosing a pit…');
     await sleep(750 + Math.random() * 600);
     if (tok !== G.token) return;
     var move = AI.chooseMove(G.state, G.level);
@@ -541,11 +614,32 @@
     return box;
   }
 
-  function showHow() {
-    var box = openModal(
-      '<h2>How to play Oware (Abapa)</h2>' +
-      '<p>Two players sit on opposite sides of a board with two rows of six pits. Each pit starts with <b>4 seeds</b>. ' +
-      'The player on the bottom row is <b>South</b>; the player on the top row is <b>North</b>. You own the six pits on your side.</p>' +
+  /** which rules apply right now: the game on screen, or the choice on the setup screen */
+  function activeRules() { return $('#game').classList.contains('hidden') ? Settings.rules : G.rules; }
+
+  var HOW_INTRO =
+    '<p>Two players sit on opposite sides of a board with two rows of six pits. Each pit starts with <b>4 seeds</b>. ' +
+    'The player on the bottom row is <b>South</b>; the player on the top row is <b>North</b>. You own the six pits on your side.</p>';
+  var HOW = {
+    relay:
+      '<h2>How to play Oware (traditional relay)</h2>' + HOW_INTRO +
+      '<h3>Your move</h3><ol>' +
+      '<li>Choose one of your pits that has seeds and lift <b>all</b> of them.</li>' +
+      '<li>Drop them one at a time into the following pits, going <b>counter-clockwise</b>: left to right along the bottom row, then right to left along the top row. ' +
+      'On a long lap you drop seeds into the pit you lifted from too.</li>' +
+      '<li><b>Keep going:</b> if your last seed lands in a pit that already had seeds, lift <b>all</b> of that pit and keep sowing from the next pit.</li>' +
+      '<li>When your last seed falls into an <b>empty</b> pit, the relay stops and the turn passes.</li></ol>' +
+      '<h3>Capturing</h3>' +
+      '<p>If the relay stops in a pit on <b>your own side</b>, you capture <b>every seed in the pit directly opposite</b>. ' +
+      'If it stops on your opponent\'s side, or the opposite pit is empty, you capture nothing.</p>' +
+      '<h3>End of the game</h3><ul>' +
+      '<li>The first player to capture <b>25 or more</b> seeds wins at once.</li>' +
+      '<li>If the player to move has <b>no seeds</b>, the game ends and the other player keeps the seeds on their side.</li>' +
+      '<li>After ' + E.QUIET_LIMIT + ' moves with no capture, or if a position repeats 3 times, each player keeps the seeds on their own side.</li>' +
+      '<li>Most seeds wins. Equal totals is a draw.</li></ul>' +
+      '<p style="opacity:.75">There is no feeding rule and no grand-slam rule. A relay that never finds an empty pit stops after ' + E.RELAY_MAX_SEGMENTS + ' rounds.</p>',
+    abapa:
+      '<h2>How to play Oware (Abapa)</h2>' + HOW_INTRO +
       '<h3>Your move</h3><ol>' +
       '<li>Choose one of your pits that has seeds and lift <b>all</b> of them.</li>' +
       '<li>Drop them one at a time into the following pits, going <b>counter-clockwise</b>: left to right along the bottom row, then right to left along the top row.</li>' +
@@ -557,7 +651,11 @@
       '<li><b>Feeding:</b> if your opponent has no seeds, you must make a move that gives them some.</li>' +
       '<li><b>Grand slam:</b> a move that would capture <i>all</i> of your opponent\'s seeds is allowed, but you capture nothing.</li>' +
       '<li>If a player cannot move, or the same position keeps repeating, each player keeps the seeds on their own side.</li></ul>' +
-      '<h3>Winning</h3><p>The first player to capture <b>25 seeds</b> wins. If the final scores are equal (24 each) it is a draw.</p>' +
+      '<h3>Winning</h3><p>The first player to capture <b>25 seeds</b> wins. If the final scores are equal (24 each) it is a draw.</p>'
+  };
+
+  function showHow() {
+    var box = openModal(HOW[activeRules()] +
       '<div class="row"><button class="btn primary" data-act="close">Got it</button><button class="btn" data-act="tut">Try the tutorial</button></div>');
     box.addEventListener('click', function (e) {
       var a = e.target.getAttribute && e.target.getAttribute('data-act');
@@ -574,7 +672,8 @@
     st.history.forEach(function (h) {
       var w = h.winner === null ? 'Draw' : esc(h.winner === 0 ? h.p0.name : h.p1.name) + ' won';
       var d = new Date(h.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-      hist += '<tr><td>' + d + '</td><td colspan="3">' + esc(h.p0.name) + ' ' + h.s0 + ' – ' + h.s1 + ' ' + esc(h.p1.name) + ' · ' + w + '</td></tr>';
+      var r = h.rules ? ' <small style="opacity:.6">· ' + (RULE_NAMES[h.rules] || h.rules) + '</small>' : '';
+      hist += '<tr><td>' + d + '</td><td colspan="3">' + esc(h.p0.name) + ' ' + h.s0 + ' – ' + h.s1 + ' ' + esc(h.p1.name) + ' · ' + w + r + '</td></tr>';
     });
     var box = openModal(
       '<h2>Scoreboard</h2><p style="opacity:.75;margin-top:0">Saved on this device only.</p>' +
@@ -650,6 +749,7 @@
     return {
       mode: mode || (m === 'pvp' ? 'pvp' : 'cpu'),
       level: m === 'cpu-easy' ? 'easy' : 'normal',
+      rules: Settings.rules,
       players: [0, 1].map(function (p) { return { ch: Setup.ch[p], name: (Setup.names[p] || '').trim() || CH.byId(Setup.ch[p]).name }; })
     };
   }
@@ -670,7 +770,9 @@
   function startGame(cfg) {
     G.token++;
     G.config = cfg; G.mode = cfg.mode; G.level = cfg.level || 'normal'; G.players = cfg.players;
-    G.state = E.newGame(); G.undo = []; G.busy = false; G.thinking = false; G.over = false;
+    G.rules = cfg.rules || E.DEFAULT_RULES; G.note = '';
+    $('#rulesTag').textContent = 'Rules: ' + RULE_NAMES[G.rules];
+    G.state = E.newGame(G.rules); G.undo = []; G.busy = false; G.thinking = false; G.over = false;
     toTray.pending = [0, 0];
     clearFly(); clearHint(); closeModal();
     $('#tutPanel').classList.add('hidden'); Tutorial.active = false; Tutorial.expect = null;
@@ -680,9 +782,28 @@
   }
 
   /* ===================== TUTORIAL ===================== */
-  var Tutorial = {
-    active: false, i: 0, expect: null,
-    steps: [
+  /* Each lesson position below was checked with engine.js (see tests/tests.js). */
+  var TUTORIALS = {
+    relay: [
+      { title: 'Welcome to Oware', text: 'Oware is a game of sowing seeds. You are South, so the bottom row is yours; your opponent owns the top row. Each pit starts with 4 seeds. This lesson teaches the traditional relay: you keep sowing until your last seed falls into an empty pit. The first player to capture 25 seeds wins.' },
+      { title: 'Lift and sow',
+        text: 'Pick one of your pits, lift ALL its seeds and drop them one by one into the pits that follow, going counter-clockwise: left to right along your row, then right to left along the opponent\'s row. Tap the glowing pit to try.',
+        setup: { pits: [3, 3, 0, 3, 3, 0, 0, 0, 3, 3, 3, 3] }, expect: 4,
+        after: 'Your last seed fell into an empty pit, so the move ended and the turn passes to your opponent.' },
+      { title: 'Keep sowing: the relay',
+        text: 'If your LAST seed lands in a pit that already has seeds, lift all of them and keep sowing from the next pit. The glowing pit has 3 seeds; its last seed lands in a pit that holds 2. Tap it and watch the hand keep going.',
+        setup: { pits: [3, 0, 3, 0, 3, 2, 2, 2, 0, 2, 2, 2] }, expect: 2,
+        after: 'The last seed made 3, so you lifted all 3 and sowed again. That round ended in an empty pit, so the relay stopped. It stopped on your opponent\'s side, so nothing is captured.' },
+      { title: 'Capturing the opposite pit',
+        text: 'When the relay stops in an empty pit on YOUR side, you capture every seed in the pit directly opposite. The glowing pit relays once and stops on your side, across from a pit with 5 seeds. Tap it!',
+        setup: { pits: [2, 0, 1, 0, 0, 3, 2, 5, 2, 2, 2, 2] }, expect: 0,
+        after: 'The relay stopped on your side, so you took all 5 seeds from the opposite pit. The seed that ended the relay stays where it is.' },
+      { title: 'A few more rules',
+        text: 'No capture if the relay stops on your opponent\'s side or the opposite pit is empty. On a long lap, seeds go into the pit you lifted from too. There is no feeding rule. If the player to move has no seeds, the game ends and the other player keeps the seeds on their side. After 150 moves with no capture, or a position repeating 3 times, each player keeps their own side. Most seeds wins.' },
+      { title: 'You are ready!',
+        text: 'In a real game, press Hint any time to see a strong move, and Undo to take a move back. Have fun, and may your last seed always find an empty pit on your side.', last: true }
+    ],
+    abapa: [
       { title: 'Welcome to Oware', text: 'Oware (called Abapa in Ghana) is a game of sowing seeds. You are South, so the bottom row is yours; your opponent owns the top row. Each pit starts with 4 seeds, and the first player to capture 25 seeds wins.' },
       { title: 'How a move works',
         text: 'Pick one of your pits, lift ALL its seeds and drop them one by one into the pits that follow, going counter-clockwise: left to right along your row, then right to left along the opponent\'s row. Tap the glowing pit to try.',
@@ -700,8 +821,11 @@
         text: 'Feeding: if your opponent has no seeds, you must make a move that gives them some. Grand slam: a move that would capture ALL their seeds is allowed, but captures nothing. A pit with 12 or more seeds skips its own pit while sowing. If nobody can move, each player keeps the seeds on their own side.' },
       { title: 'You are ready!',
         text: 'In a real game, press Hint any time to see a strong move, and Undo to take a move back. Have fun, and may your seeds always land well.', last: true }
-    ],
-    begin: function () { Tutorial.active = true; Tutorial.show(0); },
+    ]
+  };
+  var Tutorial = {
+    active: false, i: 0, expect: null, steps: TUTORIALS.relay,
+    begin: function () { Tutorial.active = true; Tutorial.steps = TUTORIALS[G.rules] || TUTORIALS.relay; Tutorial.show(0); },
     show: function (i) {
       var s = Tutorial.steps[i]; Tutorial.i = i;
       $('#tutPanel').classList.remove('hidden');
@@ -710,7 +834,7 @@
       $('#tutAfter').classList.add('hidden'); $('#tutAfter').textContent = '';
       clearHint(); G.busy = false;
       if (s.setup) {
-        G.state = E.createState(s.setup.pits, s.setup.scores || [0, 0], 0); G.undo = []; G.over = false;
+        G.state = E.createState(s.setup.pits, s.setup.scores || [0, 0], 0, G.rules); G.undo = []; G.over = false;
         syncBoard(G.state); resetArms(); setMood(0, 'idle'); setMood(1, 'idle');
       }
       Tutorial.expect = s.expect !== undefined ? s.expect : null;
@@ -758,6 +882,10 @@
     b = $('#btnNumbers'); b.textContent = 'Numbers: ' + (Settings.numbers ? 'On' : 'Off'); b.setAttribute('aria-pressed', Settings.numbers);
     $('#btnSpeed').textContent = 'Speed: ' + Settings.speed.charAt(0).toUpperCase() + Settings.speed.slice(1);
     b = $('#btnSkip'); b.textContent = 'Animations: ' + (Settings.skip ? 'Off' : 'On'); b.setAttribute('aria-pressed', !Settings.skip);
+    Array.prototype.forEach.call($('#rulesSeg').children, function (x) { x.setAttribute('aria-pressed', x.dataset.rules === Settings.rules ? 'true' : 'false'); });
+    $('#rulesNote').textContent = Settings.rules === 'relay'
+      ? 'Keep sowing until your last seed falls into an empty pit. Stop on your side to capture the opposite pit.'
+      : 'One round of sowing. Capture pits on the other side that you make into 2 or 3.';
     Store.saveSettings(Settings);
   }
 
@@ -778,6 +906,10 @@
     $('#btnStart').addEventListener('click', function () { Sfx.unlock(); startGame(currentConfig()); });
     $('#btnStartTutorial').addEventListener('click', function () { Sfx.unlock(); startTutorial(); });
     $('#rotateOk').addEventListener('click', function () { $('#rotateHint').classList.add('dismissed'); });
+    $('#rulesSeg').addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      Settings.rules = b.dataset.rules; applySettings();
+    });
     $('#modeSeg').addEventListener('click', function (e) {
       var b = e.target.closest('button'); if (!b) return;
       Setup.mode = b.dataset.mode;

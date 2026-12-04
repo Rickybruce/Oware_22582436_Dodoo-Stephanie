@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Oware · Abapa - the seed game of Ghana</title>
-  <meta name="description" content="Play Oware (Abapa), the traditional Ghanaian seed-sowing board game, with a friend on one device or against the computer.">
+  <title>Oware - the seed game of Ghana</title>
+  <meta name="description" content="Play Oware, the traditional Ghanaian seed-sowing board game (traditional relay or Abapa rules), with a friend on one device or against the computer.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%236c3f1b'/%3E%3Ccircle cx='32' cy='32' r='22' fill='%2334190a'/%3E%3Ccircle cx='26' cy='28' r='7' fill='%238b7c67'/%3E%3Ccircle cx='38' cy='34' r='7' fill='%237a786f'/%3E%3Ccircle cx='28' cy='40' r='6' fill='%23948f6d'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +20,7 @@
         <circle cx="32" cy="32" r="30" fill="#6c3f1b"/><circle cx="32" cy="32" r="22" fill="#34190a"/>
         <circle cx="26" cy="28" r="7" fill="#8b7c67"/><circle cx="38" cy="34" r="7" fill="#7a786f"/><circle cx="28" cy="40" r="6" fill="#948f6d"/>
       </svg>
-      <div><h1>Oware</h1><p>ABAPA · THE SEED GAME OF GHANA</p></div>
+      <div><h1>Oware</h1><p>THE SEED GAME OF GHANA</p></div>
     </div>
     <nav class="top-actions" aria-label="Game menu">
       <button class="btn small" id="btnHow">How to play</button>
@@ -36,11 +36,24 @@
     <section id="setup" class="screen setup" aria-labelledby="setupTitle">
       <h2 id="setupTitle">Choose your players</h2>
       <p class="lead">Two players share one device, or challenge the computer.</p>
-      <div class="segmented" id="modeSeg" role="group" aria-label="Game mode">
-        <button data-mode="pvp" aria-pressed="true">Two players</button>
-        <button data-mode="cpu-easy" aria-pressed="false">vs Computer (Easy)</button>
-        <button data-mode="cpu-normal" aria-pressed="false">vs Computer (Normal)</button>
+      <div class="options-row">
+        <div class="option">
+          <span class="opt-label" id="modeLabel">Players</span>
+          <div class="segmented" id="modeSeg" role="group" aria-labelledby="modeLabel">
+            <button data-mode="pvp" aria-pressed="true">Two players</button>
+            <button data-mode="cpu-easy" aria-pressed="false">vs Computer (Easy)</button>
+            <button data-mode="cpu-normal" aria-pressed="false">vs Computer (Normal)</button>
+          </div>
+        </div>
+        <div class="option">
+          <span class="opt-label" id="rulesLabel">Rules</span>
+          <div class="segmented" id="rulesSeg" role="group" aria-labelledby="rulesLabel">
+            <button data-rules="relay" aria-pressed="true">Traditional relay</button>
+            <button data-rules="abapa" aria-pressed="false">Abapa</button>
+          </div>
+        </div>
       </div>
+      <p class="rules-note" id="rulesNote"></p>
       <div class="pickers">
         <div class="picker" id="pick0"></div>
         <div class="picker" id="pick1"></div>
@@ -74,6 +87,7 @@
         </div>
 
         <div class="toolbar" id="toolbar">
+          <span class="rules-tag" id="rulesTag"></span>
           <button class="btn" id="btnHint">Hint</button>
           <button class="btn" id="btnUndo">Undo</button>
           <button class="btn toggle" id="btnNumbers" aria-pressed="true">Numbers: On</button>
