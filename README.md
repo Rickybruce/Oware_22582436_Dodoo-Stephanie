@@ -2,7 +2,7 @@
 
 A realistic, browser-based Oware game. Two people play on one device, or one person plays the computer. It is plain HTML, CSS and JavaScript, with no frameworks, no build step and no downloads.
 
-**Built by:** Dodoo Stephanie (22582436)
+**Built by:** Dodoo Stephanie (22582436), with the help of Claude
 
 **Play it:** https://rickybruce.github.io/Oware_22582436_Dodoo-Stephanie/
 
